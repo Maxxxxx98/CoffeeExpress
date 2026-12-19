@@ -1,175 +1,159 @@
-"""
-test_app.py - Automated Unit and Integration Test Suite for CoffeeExpress API.
-Framework: pytest
-Design Pattern: Arrange-Act-Assert (AAA)
-Covers: Catalog fetching, Order validation rules, Authentication guards, Status lifecycle.
-"""
+"""Integration tests for CoffeeExpress using a separate SQLite file per test."""
 
-import json
 from http import HTTPStatus
+
 import pytest
 
-from app import app
-from database import init_db
+import database
+from app import ADMIN_CREDENTIALS, app
 
 
-@pytest.fixture
-def client():
-    """
-    Test fixture to configure a test client for Flask application.
-    Initializes clean testing environment and manages request context.
-    """
-    app.config['TESTING'] = True
-    app.config['SECRET_KEY'] = 'test_secret_key_coffee_express'
-    init_db()
-
+@pytest.fixture(name="client")
+def make_client(tmp_path, monkeypatch):
+    """Redirect all connections before creating the schema or serving requests."""
+    monkeypatch.setattr(database, "DB_DIR", str(tmp_path))
+    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setitem(app.config, "TESTING", True)
+    monkeypatch.setitem(app.config, "SECRET_KEY", "test-only")
+    database.init_db()
     with app.test_client() as test_client:
         yield test_client
 
 
-def test_fetch_products_catalog(client):
-    """
-    Test 1: Verify catalog fetching endpoint.
-    Arranges client, acts via GET /api/products, asserts 200 OK and populated array.
-    """
-    # Act
-    response = client.get('/api/products')
-    data = json.loads(response.data)
+@pytest.fixture(name="order")
+def make_order():
+    """Build a fresh order with two drinks and optional extras."""
+    return {
+        "customer_name": "Максим Тестовий",
+        "customer_phone": "+380671112233",
+        "pickup_time": "через 20 хвилин",
+        "items": [{
+            "id": 1,
+            "name": "Капучино",
+            "details": "Розмір: M, Молоко: Вівсяне, Сироп: Карамель",
+            "price": 95.0,
+            "quantity": 2,
+        }],
+        "total_price": 190.0,
+    }
 
-    # Assert
+
+def login(client):
+    """Start an authenticated session."""
+    response = client.post("/api/auth/login", json=ADMIN_CREDENTIALS)
     assert response.status_code == HTTPStatus.OK
-    assert isinstance(data, list)
-    assert len(data) > 0
-    assert 'name' in data[0]
-    assert 'price' in data[0]
 
 
-def test_create_order_success(client):
-    """
-    Test 2: Verify valid order creation with modifiers.
-    Sends correct payload and asserts 201 Created with generated order ID.
-    """
-    # Arrange
-    payload = {
-        'customer_name': 'Максим Тестовий',
-        'customer_phone': '+380671112233',
-        'pickup_time': 'через 20 хвилин',
-        'items': [
-            {
-                'id': 1,
-                'name': 'Капучино',
-                'details': 'Розмір: M, Молоко: Вівсяне, Сироп: Карамель',
-                'price': 95.0,
-                'quantity': 2
-            }
-        ],
-        'total_price': 190.0
-    }
-
-    # Act
-    response = client.post(
-        '/api/orders',
-        data=json.dumps(payload),
-        content_type='application/json'
-    )
-    result = json.loads(response.data)
-
-    # Assert
+def create_order(client, order):
+    """Create an order and return its assigned ID."""
+    response = client.post("/api/orders", json=order)
     assert response.status_code == HTTPStatus.CREATED
-    assert 'order_id' in result
-    assert result['status'] == 'Нове'
+    assert response.json["status"] == "Нове"
+    return response.json["order_id"]
 
 
-def test_create_order_invalid_phone(client):
-    """
-    Test 3: Verify business validation rejecting invalid phone numbers.
-    Sends malformed phone and asserts 400 Bad Request.
-    """
-    # Arrange
-    payload = {
-        'customer_name': 'Олександр',
-        'customer_phone': 'invalid-number-123',
-        'pickup_time': '15:00',
-        'items': [{'id': 1, 'name': 'Еспресо', 'price': 45.0, 'quantity': 1}],
-        'total_price': 45.0
-    }
+def get_orders(client):
+    """Read the saved orders through the staff API."""
+    response = client.get("/api/orders")
+    assert response.status_code == HTTPStatus.OK
+    return response.json
 
-    # Act
-    response = client.post(
-        '/api/orders',
-        data=json.dumps(payload),
-        content_type='application/json'
-    )
-    result = json.loads(response.data)
 
-    # Assert
+def test_fetch_products_catalog(client):
+    """The seeded catalog contains products with a name and price."""
+    response = client.get("/api/products")
+    assert response.status_code == HTTPStatus.OK
+    products = response.json
+    assert isinstance(products, list) and products
+    assert all(product["name"] and product["price"] > 0 for product in products)
+
+
+def test_create_order_success(client, order):
+    """Verify that the journal contains the submitted order."""
+    order_id = create_order(client, order)
+    login(client)
+    saved, = get_orders(client)
+    assert saved["id"] == order_id
+    assert saved["items"] == order["items"]
+    assert saved["total_price"] == order["total_price"]
+    assert saved["status"] == "Нове"
+
+
+def test_create_order_invalid_phone(client, order):
+    """Reject a malformed phone number without saving the order."""
+    order["customer_phone"] = "invalid-number-123"
+    response = client.post("/api/orders", json=order)
     assert response.status_code == HTTPStatus.BAD_REQUEST
-    assert 'error' in result
+    assert "error" in response.json
+    login(client)
+    assert get_orders(client) == []
 
 
-def test_create_order_empty_cart(client):
-    """
-    Test 4: Verify business validation rejecting empty carts.
-    Sends empty items array and asserts 400 Bad Request.
-    """
-    # Arrange
-    payload = {
-        'customer_name': 'Іван',
-        'customer_phone': '+380509876543',
-        'pickup_time': 'через 10 хв',
-        'items': [],
-        'total_price': 0.0
-    }
-
-    # Act
-    response = client.post(
-        '/api/orders',
-        data=json.dumps(payload),
-        content_type='application/json'
-    )
-
-    # Assert
+def test_create_order_empty_cart(client, order):
+    """An empty cart must not produce a journal entry."""
+    order["items"] = []
+    response = client.post("/api/orders", json=order)
     assert response.status_code == HTTPStatus.BAD_REQUEST
+    login(client)
+    assert get_orders(client) == []
 
 
 def test_admin_orders_unauthorized_access(client):
-    """
-    Test 5: Verify security access guard on protected admin routes.
-    Attempts GET /api/orders without session and asserts 401 Unauthorized.
-    """
-    # Act
-    response = client.get('/api/orders')
-    data = json.loads(response.data)
-
-    # Assert
+    """Guests cannot read the journal."""
+    response = client.get("/api/orders")
     assert response.status_code == HTTPStatus.UNAUTHORIZED
-    assert 'error' in data
+    assert "error" in response.json
 
 
-def test_admin_authentication_and_status_update(client):
-    """
-    Test 6: Verify end-to-end admin lifecycle: login and order status transition.
-    Authenticates admin, then sends PATCH to modify order status.
-    """
-    # Step A: Login
-    login_payload = {'username': 'admin', 'password': 'coffee2026'}
-    login_resp = client.post(
-        '/api/auth/login',
-        data=json.dumps(login_payload),
-        content_type='application/json'
-    )
-    assert login_resp.status_code == HTTPStatus.OK
+def test_admin_authentication_and_status_update(client, order):
+    """Require a successful update and verify persistence in a separate request."""
+    order_id = create_order(client, order)
+    login(client)
+    response = client.patch(f"/api/orders/{order_id}/status", json={"status": "Готується"})
+    assert response.status_code == HTTPStatus.OK
+    assert response.json["new_status"] == "Готується"
+    saved, = get_orders(client)
+    assert saved["id"] == order_id
+    assert saved["status"] == "Готується"
 
-    # Step B: Modify status of order #1 to 'Готується'
-    patch_payload = {'status': 'Готується'}
-    patch_resp = client.patch(
-        '/api/orders/1/status',
-        data=json.dumps(patch_payload),
-        content_type='application/json'
-    )
-    patch_data = json.loads(patch_resp.data)
 
-    # Assert
-    assert patch_resp.status_code in (HTTPStatus.OK, HTTPStatus.NOT_FOUND)
-    if patch_resp.status_code == HTTPStatus.OK:
-        assert patch_data['new_status'] == 'Готується'
+def test_missing_order(client):
+    """An empty database has no order with ID 1."""
+    login(client)
+    assert get_orders(client) == []
+    response = client.patch("/api/orders/1/status", json={"status": "Готується"})
+    assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.parametrize("authenticated,status,expected", [
+    (False, "Готується", HTTPStatus.UNAUTHORIZED),
+    (True, "Невідомий", HTTPStatus.BAD_REQUEST),
+])
+def test_rejected_update(client, order, authenticated, status, expected):
+    """Rejected requests must leave the original status intact."""
+    order_id = create_order(client, order)
+    if authenticated:
+        login(client)
+    response = client.patch(f"/api/orders/{order_id}/status", json={"status": status})
+    assert response.status_code == expected
+    if not authenticated:
+        login(client)
+    saved, = get_orders(client)
+    assert saved["status"] == "Нове"
+
+
+def test_invalid_login(client):
+    """An incorrect password cannot start a staff session."""
+    credentials = dict(ADMIN_CREDENTIALS, password="wrong-password")
+    response = client.post("/api/auth/login", json=credentials)
+    assert response.status_code == HTTPStatus.UNAUTHORIZED
+    assert client.get("/api/auth/status").json["is_authenticated"] is False
+
+
+def test_logout(client):
+    """Logging out revokes access to the journal."""
+    login(client)
+    assert client.get("/api/auth/status").json["is_authenticated"] is True
+    assert client.post("/api/auth/logout").status_code == HTTPStatus.OK
+    assert client.get("/api/auth/status").json["is_authenticated"] is False
+    assert client.get("/api/orders").status_code == HTTPStatus.UNAUTHORIZED

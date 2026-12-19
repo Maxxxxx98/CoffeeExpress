@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+from werkzeug.security import check_password_hash
 import json
 import re
 from functools import wraps
@@ -5,17 +8,24 @@ from http import HTTPStatus
 from typing import Any, Dict, List, Tuple
 
 from flask import Flask, jsonify, render_template, request, session
-from database import get_db_connection, init_db
+from database import get_db_connection, init_db, bind_sql
 
 app = Flask(__name__)
-# Secret key for client-side session cookie signing
-app.secret_key = 'coffee_express_secure_local_dev_key'
+# Compose supplies the environment. Direct local runs use setup_env.py's hex values.
+def setting(key):
+    if key in os.environ:
+        return os.environ[key]
+    path = Path(__file__).with_name(".env")
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("=")
+            if name == key:
+                return value.strip()
+    return None
 
-# Simple authentication credentials for demonstration purposes
-ADMIN_CREDENTIALS: Dict[str, str] = {
-    'username': 'admin',
-    'password': 'coffee2026'
-}
+
+app.config.update(SECRET_KEY=setting("SECRET_KEY"), ADMIN_HASH_HEX=setting("ADMIN_HASH_HEX"),
+                  SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
 
 # Permitted state values for the order processing workflow
 ALLOWED_STATUSES: Tuple[str, ...] = (
@@ -62,7 +72,10 @@ def auth_login():
     username = str(payload.get('username', '')).strip()
     password = str(payload.get('password', '')).strip()
 
-    if username == ADMIN_CREDENTIALS['username'] and password == ADMIN_CREDENTIALS['password']:
+    encoded = app.config["ADMIN_HASH_HEX"]
+    if not encoded or not app.secret_key:
+        return jsonify({"error": "Admin login not configured"}), HTTPStatus.SERVICE_UNAVAILABLE
+    if username == "admin" and check_password_hash(bytes.fromhex(encoded).decode(), password):
         session['is_admin_authenticated'] = True
         return jsonify({'message': 'Authentication successful'}), HTTPStatus.OK
 
@@ -99,8 +112,9 @@ def fetch_menu():
 
         items = [dict(row) for row in rows]
         return jsonify(items), HTTPStatus.OK
-    except Exception as err:
-        return jsonify({'error': 'Internal server error while loading menu', 'details': str(err)}), HTTPStatus.INTERNAL_SERVER_ERROR
+    except Exception:
+        app.logger.exception("Database operation failed")
+        return jsonify({'error': 'Internal server error while loading menu'}), HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 def is_valid_order_item(item: Any) -> bool:
@@ -168,11 +182,12 @@ def submit_order():
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
+            cursor.execute(bind_sql('''
                 INSERT INTO orders (customer_name, customer_phone, items_json, total_price, pickup_time, status)
                 VALUES (?, ?, ?, ?, ?, 'Нове')
-            ''', (customer_name, customer_phone, serialized_items, total_amount, pickup_time))
-            generated_id = cursor.lastrowid
+                RETURNING id
+            '''), (customer_name, customer_phone, serialized_items, total_amount, pickup_time))
+            generated_id = cursor.fetchone()['id']
             conn.commit()
 
         return jsonify({
@@ -180,8 +195,9 @@ def submit_order():
             'order_id': generated_id,
             'status': 'Нове'
         }), HTTPStatus.CREATED
-    except Exception as err:
-        return jsonify({'error': 'Database operation failure', 'details': str(err)}), HTTPStatus.INTERNAL_SERVER_ERROR
+    except Exception:
+        app.logger.exception("Database operation failed")
+        return jsonify({'error': 'Database operation failure'}), HTTPStatus.INTERNAL_SERVER_ERROR
 
 @app.route('/api/orders', methods=['GET'])
 @login_required
@@ -194,7 +210,7 @@ def list_orders():
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT id, customer_name, customer_phone, items_json, total_price, pickup_time, status, created_at
+                SELECT id, customer_name, customer_phone, items_json, total_price, pickup_time, status, CAST(created_at AS TEXT) AS created_at
                 FROM orders
                 ORDER BY id DESC
             ''')
@@ -210,8 +226,9 @@ def list_orders():
             order_list.append(entity)
 
         return jsonify(order_list), HTTPStatus.OK
-    except Exception as err:
-        return jsonify({'error': 'Failed to query orders log', 'details': str(err)}), HTTPStatus.INTERNAL_SERVER_ERROR
+    except Exception:
+        app.logger.exception("Database operation failed")
+        return jsonify({'error': 'Failed to query orders log'}), HTTPStatus.INTERNAL_SERVER_ERROR
 
 @app.route('/api/orders/<int:order_id>/status', methods=['PATCH'])
 @login_required
@@ -231,7 +248,7 @@ def modify_order_status(order_id: int):
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('UPDATE orders SET status = ? WHERE id = ?', (new_status, order_id))
+            cursor.execute(bind_sql('UPDATE orders SET status = ? WHERE id = ?'), (new_status, order_id))
             affected = cursor.rowcount
             conn.commit()
 
@@ -243,10 +260,11 @@ def modify_order_status(order_id: int):
             'order_id': order_id,
             'new_status': new_status
         }), HTTPStatus.OK
-    except Exception as err:
-        return jsonify({'error': 'Database update failure', 'details': str(err)}), HTTPStatus.INTERNAL_SERVER_ERROR
+    except Exception:
+        app.logger.exception("Database operation failed")
+        return jsonify({'error': 'Database update failure'}), HTTPStatus.INTERNAL_SERVER_ERROR
 
 if __name__ == '__main__':
     # Initialize database tables on server startup if not present
     init_db()
-    app.run(host='127.0.0.1', port=5000, debug=True)
+    app.run(host='127.0.0.1', port=5000, debug=False)

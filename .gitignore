@@ -4,3 +4,7 @@ venv/
 instance/
 *.db
 .env
+
+# Test coverage reports
+.coverage
+htmlcov/

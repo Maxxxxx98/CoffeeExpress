@@ -157,3 +157,15 @@ def test_logout(client):
     assert client.post("/api/auth/logout").status_code == HTTPStatus.OK
     assert client.get("/api/auth/status").json["is_authenticated"] is False
     assert client.get("/api/orders").status_code == HTTPStatus.UNAUTHORIZED
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 1.5, "two", None, True, "2"])
+def test_invalid_quantity(client, order, quantity):
+    """Reject invalid quantities even when the first cart item is valid."""
+    second_item = dict(order["items"][0], quantity=quantity)
+    order["items"].append(second_item)
+    response = client.post("/api/orders", json=order)
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert "error" in response.json
+    login(client)
+    assert get_orders(client) == []

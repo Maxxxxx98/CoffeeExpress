@@ -102,6 +102,22 @@ def fetch_menu():
     except Exception as err:
         return jsonify({'error': 'Internal server error while loading menu', 'details': str(err)}), HTTPStatus.INTERNAL_SERVER_ERROR
 
+
+def is_valid_order_item(item: Any) -> bool:
+    """Require a nonblank name and a positive JSON integer, excluding booleans."""
+    if not isinstance(item, dict):
+        return False
+    name = item.get('name')
+    quantity = item.get('quantity')
+    return (
+        isinstance(name, str)
+        and bool(name.strip())
+        and isinstance(quantity, int)
+        and not isinstance(quantity, bool)
+        and quantity > 0
+    )
+
+
 @app.route('/api/orders', methods=['POST'])
 def submit_order():
     """
@@ -135,9 +151,8 @@ def submit_order():
     if not isinstance(items, list) or len(items) == 0:
         return jsonify({'error': 'Cart cannot be empty; minimum one item required'}), HTTPStatus.BAD_REQUEST
 
-    for entry in items:
-        if not isinstance(entry, dict) or not entry.get('name') or int(entry.get('quantity', 0)) <= 0:
-            return jsonify({'error': 'Invalid item structure in order items list'}), HTTPStatus.BAD_REQUEST
+    if not all(is_valid_order_item(entry) for entry in items):
+        return jsonify({'error': 'Invalid item structure in order items list'}), HTTPStatus.BAD_REQUEST
 
     # Step 5: Validate total order sum
     try:

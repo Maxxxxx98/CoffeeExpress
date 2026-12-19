@@ -1,0 +1,9 @@
+**
+!app.py
+!database.py
+!requirements-docker.txt
+!static/
+!static/**
+!templates/
+!templates/**
+!check_stack.py

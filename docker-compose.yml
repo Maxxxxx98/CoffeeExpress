@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: coffee
+      POSTGRES_USER: coffee
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python setup_env.py}
+    volumes:
+      - coffee_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coffee -d coffee"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+  web:
+    build: .
+    environment:
+      DATABASE_URL: "postgresql://coffee:${POSTGRES_PASSWORD:?Run python setup_env.py}@db:5432/coffee"
+      SECRET_KEY: ${SECRET_KEY:?Run python setup_env.py}
+      ADMIN_HASH_HEX: ${ADMIN_HASH_HEX:?Run python setup_env.py}
+    ports:
+      - "127.0.0.1:5000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/products', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+volumes:
+  coffee_data:

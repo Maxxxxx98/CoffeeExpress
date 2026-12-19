@@ -5,12 +5,18 @@ from http import HTTPStatus
 import pytest
 
 import database
-from app import ADMIN_CREDENTIALS, app
+from werkzeug.security import generate_password_hash
+from app import app
+
+ADMIN_CREDENTIALS = {"username": "admin", "password": "test-only"}
+TEST_HASH = generate_password_hash(ADMIN_CREDENTIALS["password"]).encode().hex()
 
 
 @pytest.fixture(name="client")
 def make_client(tmp_path, monkeypatch):
     """Redirect all connections before creating the schema or serving requests."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setitem(app.config, "ADMIN_HASH_HEX", TEST_HASH)
     monkeypatch.setattr(database, "DB_DIR", str(tmp_path))
     monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "test.db"))
     monkeypatch.setitem(app.config, "TESTING", True)

@@ -1,7 +1,7 @@
 /**
  * @file admin.js
  * @description Barista and Administrator workspace logic for CoffeeExpress.
- * Manages administrator authentication, real-time orders fetching, 
+ * Manages administrator authentication, real-time orders fetching,
  * dynamic lifecycle state transitions via PATCH requests, and automated polling.
  */
 
@@ -22,6 +22,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // 2. DOM CACHE AND ELEMENT SELECTORS
     // =========================================================================
+
+    function asText(value) {
+        const text = document.createElement('span');
+        text.textContent = String(value ?? '');
+        return text.innerHTML;
+    }
 
     const loginSection = document.getElementById('loginSection');
     const dashboardSection = document.getElementById('dashboardSection');
@@ -115,7 +121,21 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    const reveal = document.getElementById('reveal');
+    const search = document.getElementById('search');
+    search.oninput = renderOrders;
+    reveal.onclick = () => {
+        const visible = loginPassword.type === 'password';
+        loginPassword.type = visible ? 'text' : 'password';
+        reveal.setAttribute('aria-pressed', visible);
+        reveal.firstElementChild.classList.toggle('bi-eye-slash', visible);
+    };
+
     function showLogin() {
+        if (loginPassword.type === 'text') reveal.click();
+        ordersContainer.replaceChildren();
+        ordersList = [];
+        search.value = '';
         if (pollingInterval) clearInterval(pollingInterval);
         loginSection.classList.remove('d-none');
         dashboardSection.classList.add('d-none');
@@ -152,7 +172,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (!response.ok) throw new Error('Помилка сервера під час зчитування замовлень');
 
-            ordersList = await response.json();
+            const data = await response.json();
+            if (dashboardSection.classList.contains('d-none')) return;
+            ordersList = data;
             updateStatistics();
             renderOrders();
         } catch (error) {
@@ -180,14 +202,14 @@ document.addEventListener('DOMContentLoaded', () => {
      * Renders filtered order cards into the grid.
      */
     function renderOrders() {
-        const filtered = currentFilter === 'all'
-            ? ordersList
-            : ordersList.filter(o => o.status === currentFilter);
-
+        const query = search.value.trim().toLowerCase();
+        const filtered = ordersList.filter(order =>
+            (currentFilter === 'all' || order.status === currentFilter)
+            && ('#' + order.id + ' ' + order.customer_name).toLowerCase().includes(query));
         if (filtered.length === 0) {
             ordersContainer.innerHTML = `
                 <div class="col-12 text-center py-5">
-                    <p class="text-muted fs-5"><i class="bi bi-inbox me-2"></i>Замовлень у цій категорії немає</p>
+                    <p class="text-muted fs-5"><i class="bi bi-inbox me-2"></i>Замовлень не знайдено</p>
                 </div>
             `;
             return;
@@ -213,26 +235,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const itemsHtml = (order.items || []).map(item => `
                 <li class="list-group-item d-flex justify-content-between align-items-start px-0 border-0 py-1">
-                    <div class="ms-2 me-auto">
-                        <div class="fw-bold small">${item.name} <span class="badge bg-light text-dark border">x${item.quantity}</span></div>
-                        <span class="text-muted" style="font-size: 0.76rem;">${item.details || ''}</span>
+                    <div class="me-auto">
+                        <div class="fw-bold small">${asText(item.name)} <span class="badge bg-light text-dark border">x${asText(item.quantity)}</span></div>
+                        <span class="text-muted item-details">${asText(item.details || '')}</span>
                     </div>
-                    <span class="small fw-semibold">${(item.price * item.quantity).toFixed(2)} грн</span>
+                    <span class="small fw-semibold text-nowrap ms-2">${(item.price * item.quantity).toFixed(2)} грн</span>
                 </li>
             `).join('');
 
             return `
-                <div class="col-md-6 col-lg-4">
+                <div class="col-md-6 col-xl-4">
                     <div class="order-card p-4 shadow-sm ${headerClass}">
                         <div class="d-flex justify-content-between align-items-center mb-3">
                             <span class="fw-bold fs-5">#${order.id}</span>
-                            <span class="status-badge ${badgeClass}">${order.status}</span>
+                            <span class="status-badge ${badgeClass}">${asText(order.status)}</span>
                         </div>
 
                         <div class="mb-3">
-                            <h6 class="fw-bold mb-1"><i class="bi bi-person me-1"></i>${order.customer_name}</h6>
-                            <div class="small text-muted mb-1"><i class="bi bi-telephone me-1"></i>${order.customer_phone}</div>
-                            <div class="small text-danger fw-semibold"><i class="bi bi-clock me-1"></i>Самовивіз: ${order.pickup_time}</div>
+                            <h6 class="fw-bold mb-1"><i class="bi bi-person me-1"></i>${asText(order.customer_name)}</h6>
+                            <div class="small text-muted mb-1"><i class="bi bi-telephone me-1"></i>${asText(order.customer_phone)}</div>
+                            <div class="small pickup fw-semibold"><i class="bi bi-clock me-1"></i>Самовивіз: ${asText(order.pickup_time)}</div>
                         </div>
 
                         <div class="border-top border-bottom py-2 my-3">
@@ -289,8 +311,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     /**
      * Dispatches PATCH request to update order status.
-     * @param {string} orderId 
-     * @param {string} newStatus 
+     * @param {string} orderId
+     * @param {string} newStatus
      */
     async function updateOrderStatus(orderId, newStatus) {
         try {
@@ -320,6 +342,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btn.addEventListener('click', () => {
             filterButtons.forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
+            filterButtons.forEach(b => b.setAttribute('aria-pressed', b === btn));
             currentFilter = btn.getAttribute('data-filter');
             renderOrders();
         });

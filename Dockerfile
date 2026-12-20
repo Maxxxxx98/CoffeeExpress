@@ -2,6 +2,7 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /srv/coffee
 COPY requirements-docker.txt .
+RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1
 RUN pip install --no-cache-dir -r requirements-docker.txt
 COPY app.py check_stack.py database.py ./
 COPY static/ ./static/

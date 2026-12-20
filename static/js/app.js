@@ -1,7 +1,7 @@
 /**
  * @file app.js
  * @description Client-side controller for CoffeeExpress customer storefront.
- * Handles asynchronous catalog hydration, dynamic DOM rendering, 
+ * Handles asynchronous catalog hydration, dynamic DOM rendering,
  * category filtering, drink customization logic, in-memory shopping cart operations,
  * and form validation for RESTful order submission.
  *
@@ -12,7 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // 1. APPLICATION STATE
     // =========================================================================
-    
+
     /** @type {Array<Object>} Cached product catalog fetched from server */
     let catalog = [];
 
@@ -28,17 +28,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // 2. DOM CACHE & ELEMENT SELECTORS
     // =========================================================================
-    
+
     const productsGrid = document.getElementById('productsGrid');
     const categoryButtons = document.querySelectorAll('.category-filter-btn');
     const cartCountBadge = document.getElementById('cartCountBadge');
-    
+
     // Cart modal elements
     const cartEmptyMessage = document.getElementById('cartEmptyMessage');
     const cartContentWrapper = document.getElementById('cartContentWrapper');
     const cartTableBody = document.getElementById('cartTableBody');
     const cartTotalSum = document.getElementById('cartTotalSum');
-    
+
     // Order checkout form elements
     const checkoutForm = document.getElementById('checkoutForm');
     const submitOrderBtn = document.getElementById('submitOrderBtn');
@@ -63,7 +63,7 @@ document.addEventListener('DOMContentLoaded', () => {
     /**
      * Asynchronously loads menu items from the REST API endpoint.
      * Updates catalog state and triggers initial DOM rendering.
-     * 
+     *
      * @async
      * @returns {Promise<void>}
      */
@@ -91,46 +91,51 @@ document.addEventListener('DOMContentLoaded', () => {
     /**
      * Renders product cards according to the active category filter.
      * Utilizes semantic card layouts with lazy image loading and event delegation.
-     * 
+     *
      * @returns {void}
      */
     function renderProducts() {
-        const filtered = activeCategory === 'Всі'
-            ? catalog
-            : catalog.filter(item => item.category === activeCategory);
-
+        const filtered = catalog.filter(item =>
+            (activeCategory === 'Всі' || item.category === activeCategory)
+            && (!onlySaved || saved.has(item.id)));
         if (filtered.length === 0) {
-            productsGrid.innerHTML = `
-                <div class="col-12 text-center py-5">
-                    <p class="text-muted">У вибраній категорії позиції наразі відсутні.</p>
-                </div>
-            `;
+            productsGrid.innerHTML = '<div class="message"><h3>Тут поки порожньо</h3><p>Натисни сердечко на картці, щоб зберегти товар.</p><button class="solid">Показати все меню</button></div>';
+            productsGrid.querySelector('button').onclick = () => categoryButtons[0].click();
             return;
         }
-
         productsGrid.innerHTML = filtered.map(item => `
-            <div class="col-md-6 col-lg-4 col-xl-3">
-                <article class="product-card">
-                    <div class="product-image-wrapper">
-                        <img src="${item.image_url}" alt="${item.name}" loading="lazy">
-                        <span class="product-price-tag">${item.price.toFixed(2)} грн</span>
-                    </div>
-                    <div class="p-3 d-flex flex-column flex-grow-1">
-                        <div class="d-flex justify-content-between align-items-start mb-2">
-                            <h6 class="fw-bold mb-0">${item.name}</h6>
-                            <span class="badge bg-light text-secondary border small">${item.category}</span>
-                        </div>
-                        <p class="text-muted small flex-grow-1" style="font-size: 0.85rem;">${item.description || ''}</p>
-                        <button class="btn btn-primary-coffee w-100 mt-2 open-customize-btn" data-id="${item.id}">
-                            <i class="bi ${item.category === 'Кава' ? 'bi-sliders' : 'bi-plus-circle'} me-1"></i>
-                            ${item.category === 'Кава' ? 'Налаштувати' : 'У кошик'}
+            <article class="product-card">
+                <div class="photo">
+                    <img src="${item.image_url}" alt="${item.name}" loading="lazy">
+                    <button class="round save" aria-pressed="${saved.has(item.id)}" aria-label="Обране · ${item.name}">
+                        <i class="bi bi-heart${saved.has(item.id) ? '-fill' : ''}"></i>
+                    </button>
+                </div>
+                <div class="copy">
+                    <h3>${item.name}</h3>
+                    <p>${item.description || ''}</p>
+                    <div class="line">
+                        <strong>${item.price} грн</strong>
+                        <button class="solid open-customize-btn" data-id="${item.id}">
+                            <i class="bi bi-plus-lg"></i> ${item.category === 'Кава' ? 'Обрати' : 'У кошик'}
                         </button>
                     </div>
-                </article>
-            </div>
+                </div>
+            </article>
         `).join('');
-
-        // Bind click event listeners to customization / add buttons
+        productsGrid.querySelectorAll('.save').forEach((btn, index) => {
+            btn.onclick = () => {
+                const id = filtered[index].id;
+                if (saved.has(id)) saved.delete(id);
+                else saved.add(id);
+                try { localStorage.setItem('coffee-saved', JSON.stringify([...saved])); }
+                catch { /* Session-only favorites when storage is disabled. */ }
+                btn.setAttribute('aria-pressed', saved.has(id));
+                btn.firstElementChild.classList.toggle('bi-heart-fill', saved.has(id));
+                syncSaved();
+                if (onlySaved) renderProducts();
+            };
+        });
         document.querySelectorAll('.open-customize-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 const id = parseInt(btn.getAttribute('data-id'), 10);
@@ -143,22 +148,46 @@ document.addEventListener('DOMContentLoaded', () => {
     // 4. CATEGORY FILTER NAVIGATION
     // =========================================================================
 
-    categoryButtons.forEach(btn => {
-        btn.addEventListener('click', () => {
-            categoryButtons.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            activeCategory = btn.getAttribute('data-category');
-            renderProducts();
-        });
-    });
+    const favorites = document.getElementById('favorites');
+    let saved = new Set();
+    let onlySaved = false;
+    try { saved = new Set(JSON.parse(localStorage.getItem('coffee-saved') || '[]')); }
+    catch { /* Storage may be unavailable. */ }
 
-    // =========================================================================
-    // 5. BEVERAGE CUSTOMIZATION MODAL LOGIC
-    // =========================================================================
+    function syncSaved() {
+        favorites.setAttribute('aria-pressed', onlySaved);
+        favorites.firstElementChild.classList.toggle('bi-heart-fill', saved.size > 0);
+        document.getElementById('menuTitle').textContent = onlySaved ? 'Обране' : 'Меню кав’ярні';
+        categoryButtons.forEach(b => {
+            const active = !onlySaved && b.dataset.category === activeCategory;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-pressed', active);
+        });
+    }
+    syncSaved();
+    favorites.onclick = () => {
+        onlySaved = !onlySaved;
+        activeCategory = 'Всі';
+        syncSaved();
+        renderProducts();
+        document.getElementById('menu').scrollIntoView();
+    };
+    categoryButtons.forEach(btn => {
+        btn.onclick = () => {
+            onlySaved = false;
+            activeCategory = btn.dataset.category;
+            syncSaved();
+            renderProducts();
+        };
+    });
+    document.querySelectorAll('.times button').forEach(btn => {
+        btn.onclick = () => { document.getElementById('pickupTime').value = btn.textContent; };
+    });
+    let noticeTimer;
 
     /**
      * Prepares and opens customization dialog for coffee or directly adds pastries.
-     * 
+     *
      * @param {number} productId - Target item identifier from catalog
      */
     function openCustomizer(productId) {
@@ -193,7 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     /**
      * Dynamically calculates item price based on selected modifiers in real-time.
-     * 
+     *
      * @returns {number} Computed total item cost
      */
     function recalcCustomPrice() {
@@ -226,7 +255,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const syrup = document.querySelector('input[name="syrupType"]:checked').value;
         const finalPrice = recalcCustomPrice();
 
-        const details = `Розмір: ${size}, Молоко: ${milk}, Сироп: ${syrup}`;
+        const details = `${size} · ${milk} молоко · ${syrup}`;
 
         addItemToCart({
             id: currentCustomItem.id,
@@ -246,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
     /**
      * Appends an item to cart or increments quantity if identical modifier exists.
      * Triggers micro-interaction badge bounce animation.
-     * 
+     *
      * @param {Object} itemObj - Item with id, name, details, price, quantity
      */
     function addItemToCart(itemObj) {
@@ -258,16 +287,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Trigger visual pulse animation on navigation badge
-        cartCountBadge.classList.remove('badge-bounce');
-        void cartCountBadge.offsetWidth; // Force CSS repaint
-        cartCountBadge.classList.add('badge-bounce');
-
+        const notice = document.getElementById('notice');
+        notice.textContent = itemObj.name + ' · Додано в кошик';
+        notice.classList.add('show');
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => notice.classList.remove('show'), 2000);
         updateCartUI();
     }
 
     /**
      * Increments or decrements item quantity; removes if count drops to zero.
-     * 
+     *
      * @param {number} index - Index of element in cart array
      * @param {number} delta - Quantity step (+1 or -1)
      */
@@ -281,7 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     /**
      * Removes specified element from cart array.
-     * 
+     *
      * @param {number} index - Index of element to delete
      */
     function removeFromCart(index) {
@@ -291,7 +321,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     /**
      * Calculates total order amount across all items.
-     * 
+     *
      * @returns {number} Sum of all items multiplied by their quantity
      */
     function calculateTotal() {
@@ -315,31 +345,22 @@ document.addEventListener('DOMContentLoaded', () => {
         cartContentWrapper.classList.remove('d-none');
 
         cartTableBody.innerHTML = cart.map((item, index) => `
-            <tr>
-                <td>
-                    <strong>${item.name}</strong>
-                    <div class="text-muted" style="font-size: 0.78rem;">${item.details || ''}</div>
-                    <div class="small text-muted">${item.price.toFixed(2)} грн / шт.</div>
-                </td>
-                <td class="text-center">
-                    <div class="btn-group btn-group-sm" role="group">
-                        <button class="btn btn-outline-secondary qty-decrease-btn" data-index="${index}">-</button>
-                        <span class="btn btn-outline-secondary disabled px-3 fw-bold">${item.quantity}</span>
-                        <button class="btn btn-outline-secondary qty-increase-btn" data-index="${index}">+</button>
+            <div class="basket-item">
+                <img src="${catalog.find(product => product.id === item.id).image_url}" alt="">
+                <div><strong>${item.name}</strong><p>${item.details}</p></div>
+                <button class="delete-item-btn" data-index="${index}" aria-label="Видалити"><i class="bi bi-trash3"></i></button>
+                <div class="line">
+                    <div class="step">
+                        <button class="qty-decrease-btn" aria-label="Зменшити кількість" data-index="${index}">−</button>
+                        <b>${item.quantity}</b>
+                        <button class="qty-increase-btn" aria-label="Збільшити кількість" data-index="${index}">+</button>
                     </div>
-                </td>
-                <td class="text-end fw-bold">${(item.price * item.quantity).toFixed(2)} грн</td>
-                <td class="text-end">
-                    <button class="btn btn-link text-danger p-0 delete-item-btn" data-index="${index}" aria-label="Видалити">
-                        <i class="bi bi-trash3"></i>
-                    </button>
-                </td>
-            </tr>
+                    <strong>${item.price * item.quantity} грн</strong>
+                </div>
+            </div>
         `).join('');
+        cartTotalSum.textContent = `${calculateTotal()} грн`;
 
-        cartTotalSum.textContent = `${calculateTotal().toFixed(2)} грн`;
-
-        // Re-bind click event listeners to dynamic cart controls
         document.querySelectorAll('.qty-decrease-btn').forEach(btn => {
             btn.addEventListener('click', () => changeQuantity(parseInt(btn.getAttribute('data-index'), 10), -1));
         });
@@ -360,6 +381,7 @@ document.addEventListener('DOMContentLoaded', () => {
      */
     checkoutForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (submitOrderBtn.disabled || !cart.length) return;
         orderErrorAlert.classList.add('d-none');
 
         const customerName = document.getElementById('customerName').value.trim();
@@ -400,6 +422,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // UI loading state feedback
         submitOrderBtn.disabled = true;
+        cartTableBody.inert = true;
+        document.querySelector('#cartModal .btn-close').disabled = true;
         submitSpinner.classList.remove('d-none');
 
         try {
@@ -418,6 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
             cart = [];
             updateCartUI();
             checkoutForm.reset();
+            cartEmptyMessage.classList.add('d-none');
 
             cartContentWrapper.classList.add('d-none');
             orderSuccessWrapper.classList.remove('d-none');
@@ -426,19 +451,26 @@ document.addEventListener('DOMContentLoaded', () => {
             orderErrorAlert.textContent = err.message;
             orderErrorAlert.classList.remove('d-none');
         } finally {
+            cartTableBody.inert = false;
+            document.querySelector('#cartModal .btn-close').disabled = false;
             submitOrderBtn.disabled = false;
             submitSpinner.classList.add('d-none');
         }
     });
 
     // Reset success banner state when modal is dismissed
-    document.getElementById('closeSuccessBtn').addEventListener('click', () => {
+    document.getElementById('cartModal').addEventListener('hidden.bs.modal', () => {
         orderSuccessWrapper.classList.add('d-none');
-        cartEmptyMessage.classList.remove('d-none');
+        successOrderId.textContent = '';
+        orderErrorAlert.classList.add('d-none');
+        updateCartUI();
     });
 
     // =========================================================================
     // 8. INITIAL APPLICATION HYDRATION
     // =========================================================================
+    document.getElementById('cartModal').addEventListener('hide.bs.modal', event => {
+        if (submitOrderBtn.disabled) event.preventDefault();
+    });
     fetchProducts();
 });

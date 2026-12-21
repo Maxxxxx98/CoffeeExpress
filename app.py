@@ -1,4 +1,9 @@
 import os
+import logging
+import sys
+import traceback
+from datetime import datetime, timezone
+from flask import has_request_context
 from pathlib import Path
 from werkzeug.security import check_password_hash
 import json
@@ -11,6 +16,54 @@ from flask import Flask, jsonify, render_template, request, session
 from database import get_db_connection, init_db, bind_sql
 
 app = Flask(__name__)
+
+class RequestJsonFormatter(logging.Formatter):
+    """Log route templates, never request bodies, headers or query strings."""
+
+    def format(self, record):
+        entry = {
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname,
+            "message": record.msg if record.msg in (
+                "HTTP request", "Database operation failed"
+            ) else "Application event",
+        }
+        if has_request_context():
+            entry.update(
+                method=request.method,
+                url=request.url_rule.rule if request.url_rule else "<unmatched>",
+                client_ip=request.remote_addr,
+            )
+        if hasattr(record, "status_code"):
+            entry["status"] = record.status_code
+        if record.exc_info:
+            kind, _, tb = record.exc_info
+            entry["exception"] = kind.__name__
+            # Omit exception values, source text and locals that can contain secrets.
+            entry["stack_trace"] = [
+                f"{Path(frame.filename).name}:{frame.lineno} in {frame.name}"
+                for frame in traceback.extract_tb(tb)
+            ]
+        return json.dumps(entry, ensure_ascii=False)
+
+
+def configure_logging():
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(RequestJsonFormatter())
+    app.logger.handlers = [handler]
+    app.logger.propagate = False
+    app.logger.setLevel(logging.INFO)
+
+
+configure_logging()
+
+
+@app.after_request
+def log_response(response):
+    app.logger.info("HTTP request", extra={"status_code": response.status_code})
+    return response
+
+
 # Compose supplies the environment. Direct local runs use setup_env.py's hex values.
 def setting(key):
     if key in os.environ:
